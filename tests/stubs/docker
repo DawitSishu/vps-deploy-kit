@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Fake `docker` for testing deploy.sh without a Docker daemon.
+# - Every call is appended to $STUB_LOG.
+# - Health is reported from the IMAGE_TAG currently in ./.env: tags containing "bad" are
+#   unhealthy, everything else is healthy.
+set -u
+echo "docker $*" >>"${STUB_LOG:?}"
+
+case "$1 ${2:-}" in
+  "compose ps")
+    echo "stub-container-id"
+    ;;
+  "inspect --format")
+    tag=$(grep -E '^IMAGE_TAG=' .env | tail -n 1 | cut -d= -f2-)
+    case $tag in
+      *bad*) echo unhealthy ;;
+      *) echo healthy ;;
+    esac
+    ;;
+esac
+exit 0
