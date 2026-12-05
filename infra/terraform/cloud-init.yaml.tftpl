@@ -1,0 +1,71 @@
+#cloud-config
+# First-boot configuration for an Ubuntu VPS that will run the Docker Compose stack in deploy/.
+# Rendered by Terraform (templatefile). It runs once, on the first boot only.
+
+package_update: true
+package_upgrade: true
+packages:
+  - ca-certificates
+  - curl
+  - fail2ban
+  - openssl
+  - rsync
+  - ufw
+  - unattended-upgrades
+
+# No password logins anywhere; root login is disabled. The deploy user has no sudo rights.
+disable_root: true
+ssh_pwauth: false
+
+users:
+  - name: ${deploy_user}
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: false
+    ssh_authorized_keys:
+      - ${jsonencode(ssh_public_key)}
+
+write_files:
+  - path: /etc/ssh/sshd_config.d/99-hardening.conf
+    permissions: "0644"
+    content: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PubkeyAuthentication yes
+      AllowUsers ${deploy_user}
+      MaxAuthTries 3
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    permissions: "0644"
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+  - path: /etc/fail2ban/jail.d/sshd.local
+    permissions: "0644"
+    content: |
+      [sshd]
+      enabled = true
+      maxretry = 5
+      bantime = 1h
+
+runcmd:
+  # Docker Engine and the Compose plugin from Docker's official apt repository.
+  - install -m 0755 -d /etc/apt/keyrings
+  - curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  - chmod a+r /etc/apt/keyrings/docker.asc
+  - echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list
+  - apt-get update
+  - apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  - usermod -aG docker ${deploy_user}
+  - systemctl enable --now docker fail2ban unattended-upgrades
+  # Host firewall. Note that ports published by Docker bypass ufw, which is why the cloud
+  # firewall defined in main.tf is the control that actually limits exposure.
+  - ufw default deny incoming
+  - ufw default allow outgoing
+  - ufw allow 22/tcp
+  - ufw allow 80/tcp
+  - ufw allow 443/tcp
+  - ufw --force enable
+  # Where the deploy/ directory is synced to by the GitHub Actions workflow.
+  - install -d -o ${deploy_user} -g ${deploy_user} -m 0750 /opt/app
+  - systemctl restart ssh

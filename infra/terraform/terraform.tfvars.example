@@ -1,0 +1,11 @@
+# Copy to terraform.tfvars (git-ignored). Keep hcloud_token out of this file:
+#   export TF_VAR_hcloud_token=...
+
+server_name    = "web-1"
+server_type    = "cx22"
+location       = "nbg1"
+deploy_user    = "deploy"
+ssh_public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample ci-deploy"
+
+# Restrict SSH to your own address or VPN range.
+admin_cidrs = ["203.0.113.10/32"]
