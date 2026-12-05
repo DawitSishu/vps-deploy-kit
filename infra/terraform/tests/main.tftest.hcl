@@ -1,7 +1,20 @@
 # Offline tests: the hcloud provider is mocked, so no token or network access is needed.
 # Run with `terraform test` from this directory (after `terraform init -backend=false`).
 
-mock_provider "hcloud" {}
+mock_provider "hcloud" {
+  # The server resource expects numeric firewall IDs, so give the mocks numeric-looking IDs.
+  mock_resource "hcloud_firewall" {
+    defaults = {
+      id = "1001"
+    }
+  }
+
+  mock_resource "hcloud_ssh_key" {
+    defaults = {
+      id = "2002"
+    }
+  }
+}
 
 variables {
   hcloud_token   = "not-a-real-token"
