@@ -1,0 +1,112 @@
+# Template: build the sample app image, push it to GitHub Container Registry, sync the deploy/
+# directory to the server and run scripts/deploy.sh over SSH.
+#
+# It is manual (workflow_dispatch) on purpose and needs a server prepared with infra/terraform
+# plus the repository settings listed in the README. It is linted in CI but not executed there,
+# because that would need a real server.
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref to build and deploy (branch, tag or commit SHA)"
+        required: false
+        default: main
+      smoke_test:
+        description: "Check https://<domain>/api/health afterwards (untick for the very first deploy, before a certificate exists)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and push image
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Compute image name and tag
+        id: meta
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-app"
+          tag="$(git rev-parse --short=12 HEAD)"
+          {
+            echo "image=${image}"
+            echo "tag=${tag}"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: app
+          push: true
+          tags: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
+          build-args: APP_VERSION=${{ steps.meta.outputs.tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy to the VPS
+    needs: build
+    runs-on: ubuntu-latest
+    # Configure required reviewers on this environment to add a manual approval gate.
+    environment: production
+    env:
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      DEPLOY_DOMAIN: ${{ vars.DEPLOY_DOMAIN }}
+      IMAGE: ${{ needs.build.outputs.image }}
+      IMAGE_TAG: ${{ needs.build.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          # Host key pinned from a secret (output of: ssh-keyscan -t ed25519 <host>), so the
+          # connection is verified instead of trusting whatever answers on the first connect.
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Sync deploy files
+        run: |
+          rsync -az --delete \
+            --exclude '.env' --exclude 'app.env' --exclude 'data/' --exclude '.deploy/' \
+            -e "ssh -i ~/.ssh/id_deploy -o IdentitiesOnly=yes" \
+            deploy/ "${DEPLOY_USER}@${DEPLOY_HOST}:/opt/app/deploy/"
+
+      - name: Deploy
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ssh_cmd=(ssh -i ~/.ssh/id_deploy -o IdentitiesOnly=yes "${DEPLOY_USER}@${DEPLOY_HOST}")
+          # Short-lived token: only valid for the duration of this job.
+          "${ssh_cmd[@]}" "docker login ghcr.io -u '${GITHUB_ACTOR}' --password-stdin" <<< "$GHCR_TOKEN"
+          "${ssh_cmd[@]}" "cd /opt/app/deploy && IMAGE='${IMAGE}' ./scripts/deploy.sh '${IMAGE_TAG}'"
+          "${ssh_cmd[@]}" "docker logout ghcr.io"
+
+      - name: Smoke test
+        if: ${{ inputs.smoke_test }}
+        run: curl --fail --silent --show-error --retry 5 --retry-delay 5 "https://${DEPLOY_DOMAIN}/api/health"
