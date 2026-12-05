@@ -71,7 +71,7 @@ chmod a+r data/certbot/www/.well-known/acme-challenge/probe
   || fail "ACME challenge path is not served"
 
 echo "==> security headers"
-sec=$(https -I "https://$DOMAIN/")
+sec=$(https -I "https://$DOMAIN/" | tr -d '\r')
 grep -qi "^strict-transport-security:" <<<"$sec" || fail "missing HSTS header"
 grep -qi "^x-content-type-options: nosniff" <<<"$sec" || fail "missing nosniff header"
 grep -qi "^server: nginx$" <<<"$sec" || fail "server header should not expose the nginx version"
