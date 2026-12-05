@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Deploy an image tag and roll back automatically if the new container does not become healthy.
 #
-# Usage: scripts/deploy.sh <image-tag>
+# Usage: [IMAGE=<registry/name>] scripts/deploy.sh <image-tag>
+#
+# IMAGE is optional; when set it is written to .env so CI can control which image is run.
 #
 # What it does:
 #   1. records the currently deployed tag (IMAGE_TAG in .env)
 #   2. points .env at the new tag, pulls the image and recreates only the app container
 #   3. waits for the container's Docker health check to report "healthy"
-#   4. on success: records the tag, makes sure nginx/certbot are up, prunes old images
+#   4. on success: records the tag, makes sure nginx/certbot are up (once a certificate exists),
+#      prunes old images
 #   5. on failure: prints the app logs and redeploys the previous tag
 #
 # Note: with a single app container there is a short window while it is being replaced during
@@ -24,6 +27,11 @@ TAG=${1:-}
 [[ $TAG =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || die "invalid image tag: $TAG"
 [[ -f .env ]] || die ".env not found in $DEPLOY_DIR (copy .env.example)"
 [[ -f app.env ]] || die "app.env not found in $DEPLOY_DIR (copy app.env.example)"
+
+if [[ -n ${IMAGE:-} ]]; then
+  [[ $IMAGE =~ ^[a-z0-9][a-z0-9._/:-]*$ ]] || die "invalid image name: $IMAGE"
+  set_env_var .env IMAGE "$IMAGE"
+fi
 
 HEALTH_TIMEOUT=${HEALTH_TIMEOUT:-90}
 HEALTH_INTERVAL=${HEALTH_INTERVAL:-3}
@@ -61,8 +69,13 @@ if apply_tag "$TAG" && wait_healthy; then
   if [[ -n $previous && $previous != "$TAG" ]]; then
     echo "$previous" >"$STATE_DIR/previous_tag"
   fi
-  docker compose up -d nginx certbot
-  docker compose exec -T nginx nginx -s reload
+  domain=$(get_env_var .env DOMAIN)
+  if [[ -n $domain && -f data/certbot/conf/live/$domain/fullchain.pem ]]; then
+    docker compose up -d nginx certbot
+    docker compose exec -T nginx nginx -s reload
+  else
+    log "no TLS certificate for '${domain}' yet, so nginx is not started: run scripts/init-letsencrypt.sh once"
+  fi
   docker image prune -f >/dev/null
   log "deploy of ${TAG} succeeded"
   exit 0

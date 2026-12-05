@@ -33,6 +33,8 @@ new_sandbox() { # prints the sandbox path; initial tag is $1
   cp -R "$ROOT/deploy" "$dir/deploy"
   printf 'DOMAIN=example.com\nIMAGE=ghcr.io/example/app\nIMAGE_TAG=%s\n' "$1" >"$dir/deploy/.env"
   : >"$dir/deploy/app.env"
+  mkdir -p "$dir/deploy/data/certbot/conf/live/example.com"
+  : >"$dir/deploy/data/certbot/conf/live/example.com/fullchain.pem"
   : >"$dir/docker.log"
   echo "$dir"
 }
@@ -56,11 +58,28 @@ assert_contains "only the app container was recreated" "$(cat "$sb/docker.log")"
 assert_contains "nginx was reloaded" "$(cat "$sb/docker.log")" "nginx -s reload"
 assert_eq ".env keeps its other settings" "DOMAIN=example.com" "$(grep '^DOMAIN=' "$sb/deploy/.env")"
 
+echo "deploy.sh: no certificate yet means nginx is left alone"
+sb=$(new_sandbox v1)
+rm "$sb/deploy/data/certbot/conf/live/example.com/fullchain.pem"
+run_script "$sb" deploy.sh v2
+assert_eq "exit code is 0" 0 $?
+assert_eq "nginx was not started" "" "$(grep -c 'nginx' "$sb/docker.log" | grep -v '^0$' || true)"
+assert_contains "tells the operator what to do" "$(cat "$sb/out.log")" "init-letsencrypt.sh"
+
 echo "rollback.sh: returns to the previous tag"
 run_script "$sb" rollback.sh
 assert_eq "exit code is 0" 0 $?
 assert_eq ".env points back at v1" "IMAGE_TAG=v1" "$(grep '^IMAGE_TAG=' "$sb/deploy/.env")"
 assert_eq "current tag is v1 again" v1 "$(cat "$sb/deploy/.deploy/current_tag")"
+
+echo "deploy.sh: IMAGE override"
+sb=$(new_sandbox v1)
+IMAGE=ghcr.io/acme/web-app run_script "$sb" deploy.sh v2
+assert_eq "exit code is 0" 0 $?
+assert_eq "IMAGE is written to .env" "IMAGE=ghcr.io/acme/web-app" "$(grep '^IMAGE=' "$sb/deploy/.env")"
+IMAGE='bad image;x' run_script "$sb" deploy.sh v3
+assert_eq "invalid IMAGE is rejected" 1 $?
+assert_eq "tag stays v2 after the rejected deploy" "IMAGE_TAG=v2" "$(grep '^IMAGE_TAG=' "$sb/deploy/.env")"
 
 echo "deploy.sh: unhealthy release is rolled back automatically"
 sb=$(new_sandbox v1)
